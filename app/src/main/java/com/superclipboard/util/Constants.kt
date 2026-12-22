@@ -19,9 +19,9 @@ object Constants {
     // Maximum text length to share via plain Intent (before switching to FileProvider)
     const val MAX_INTENT_TEXT_LENGTH = 100_000
 
-    // Supported export extensions
+    // Supported export extensions (20 formats)
     val EXPORT_EXTENSIONS = listOf(
-        ".txt", ".json", ".xml", ".csv", ".md", ".html", ".css",
+        ".txt", ".log", ".json", ".xml", ".csv", ".md", ".html", ".css",
         ".c", ".cpp", ".h", ".java", ".kt", ".js", ".ts",
         ".py", ".bat", ".ps1", ".sh", ".sql"
     )
@@ -29,6 +29,7 @@ object Constants {
     // MIME types mapped to extensions for SAF
     val EXTENSION_MIME_MAP = mapOf(
         ".txt" to "text/plain",
+        ".log" to "text/plain",
         ".json" to "application/json",
         ".xml" to "text/xml",
         ".csv" to "text/csv",

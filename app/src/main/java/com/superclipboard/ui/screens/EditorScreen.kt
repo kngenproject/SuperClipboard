@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,21 +31,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 
 /**
  * Editor screen rewritten for maximum scroll and input performance.
- *
- * KEY ARCHITECTURAL DECISIONS:
- * - Title field uses AndroidView(EditText) instead of Compose OutlinedTextField
- *   to avoid recomposition on every keystroke.
- * - Content field uses AndroidView(EditText) wrapped in ScrollView for native smooth scrolling.
- * - Read mode uses AndroidView(TextView) wrapped in ScrollView for native smooth scrolling.
- * - NO Compose state holds the content string. Content lives only inside the native EditText.
- *   We read it out via a lambda (contentProvider) only when the user presses Save or Back.
- * - Only the character count integer is tracked in Compose state (lightweight recomposition).
- *
- * WHITESPACE PRESERVATION:
- * - Content EditText uses TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE to preserve newlines.
- * - TYPE_TEXT_FLAG_NO_SUGGESTIONS prevents autocorrect from modifying code.
- * - Tabs (\t) and all whitespace are preserved natively by EditText.
- * - Paste from clipboard preserves all formatting.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,26 +43,19 @@ fun EditorScreen(
     onSave: (title: String, content: String) -> Unit,
     onBack: () -> Unit
 ) {
-    // Minimal Compose state - only primitives/flags, never large strings
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var isReadMode by remember(noteId) { mutableStateOf(noteId != null) }
     var contentLength by remember(noteId) { mutableIntStateOf(initialContent.length) }
 
-    // Lambdas to read current values from native views without holding them in Compose state
     var titleProvider by remember { mutableStateOf<(() -> String)?>(null) }
     var contentProvider by remember { mutableStateOf<(() -> String)?>(null) }
-
-    // Lambda to programmatically insert text into the content EditText
     var contentInserter by remember { mutableStateOf<((String) -> Unit)?>(null) }
 
     val ctx = LocalContext.current
 
-    // Theme colors extracted once, not during recomposition of text fields
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
-    val surfaceColor = MaterialTheme.colorScheme.surface.toArgb()
     val outlineColor = MaterialTheme.colorScheme.outline.toArgb()
-    val primaryColor = MaterialTheme.colorScheme.primary.toArgb()
 
     val contentSizeText = remember(contentLength) {
         val bytes = contentLength.toLong()
@@ -87,7 +66,6 @@ fun EditorScreen(
         }
     }
 
-    // Helper to get current text values from native views
     fun getCurrentTitle(): String = titleProvider?.invoke() ?: initialTitle
     fun getCurrentContent(): String {
         return if (isReadMode) initialContent
@@ -98,18 +76,28 @@ fun EditorScreen(
         return getCurrentTitle() != initialTitle || getCurrentContent() != initialContent
     }
 
-    /**
-     * Read text from the system clipboard, preserving all whitespace.
-     * Uses item.text (plain text) first for perfect fidelity, falls back
-     * to HTML conversion only when plain text is unavailable.
-     */
+    fun handleBackAction() {
+        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        (ctx as? android.app.Activity)?.currentFocus?.let {
+            imm.hideSoftInputFromWindow(it.windowToken, 0)
+        }
+
+        if (!isReadMode && isDirty()) {
+            showUnsavedDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = !showUnsavedDialog) {
+        handleBackAction()
+    }
+
     fun getClipboardText(): String? {
         val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = clipboard.primaryClip ?: return null
         if (clip.itemCount == 0) return null
         val item = clip.getItemAt(0)
-
-        // Use the shared helper that prioritizes plain text
         return com.superclipboard.util.FileImportHelper.extractTextFromClipItem(ctx, item)
     }
 
@@ -120,23 +108,11 @@ fun EditorScreen(
                     Text(if (isEditing) "Edit Note" else "New Note")
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                        (ctx as? android.app.Activity)?.currentFocus?.let {
-                            imm.hideSoftInputFromWindow(it.windowToken, 0)
-                        }
-
-                        if (!isReadMode && isDirty()) {
-                            showUnsavedDialog = true
-                        } else {
-                            onBack()
-                        }
-                    }) {
+                    IconButton(onClick = { handleBackAction() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    // Read -> Edit toggle
                     if (isReadMode && isEditing) {
                         FilledTonalButton(
                             onClick = { isReadMode = false },
@@ -149,7 +125,6 @@ fun EditorScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                     }
 
-                    // Paste from clipboard button (edit mode only)
                     if (!isReadMode) {
                         IconButton(onClick = {
                             val clipText = getClipboardText()
@@ -161,7 +136,6 @@ fun EditorScreen(
                         }
                     }
 
-                    // Counter
                     Text(
                         text = "$contentLength chars | $contentSizeText",
                         style = MaterialTheme.typography.labelSmall,
@@ -169,7 +143,6 @@ fun EditorScreen(
                         modifier = Modifier.padding(end = 8.dp)
                     )
 
-                    // Save button
                     if (!isReadMode) {
                         FilledTonalButton(
                             onClick = {
@@ -199,7 +172,6 @@ fun EditorScreen(
     ) { padding ->
 
         if (isReadMode) {
-            // ============ READ MODE ============
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
@@ -218,7 +190,6 @@ fun EditorScreen(
                             setPadding(pad, pad, pad, pad)
                         }
 
-                        // Title
                         val titleView = TextView(ctx).apply {
                             id = android.R.id.title
                             textSize = 24f
@@ -229,7 +200,6 @@ fun EditorScreen(
                         }
                         container.addView(titleView)
 
-                        // Content - preserves all whitespace
                         val contentView = TextView(ctx).apply {
                             id = android.R.id.text1
                             textSize = 15f
@@ -238,8 +208,7 @@ fun EditorScreen(
                             setLineSpacing(0f, 1.35f)
                             setTextIsSelectable(true)
                             text = initialContent
-                            // Ensure tabs are visible and newlines are respected
-                            setHorizontallyScrolling(true) // Allow horizontal scroll for long lines/tabs
+                            setHorizontallyScrolling(true)
                         }
                         container.addView(contentView)
 
@@ -256,7 +225,6 @@ fun EditorScreen(
                 }
             )
         } else {
-            // ============ EDIT MODE ============
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
@@ -284,7 +252,6 @@ fun EditorScreen(
                         setPadding(pad, pad, pad, pad)
                     }
 
-                    // ---- Title EditText ----
                     val titleEdit = EditText(ctx).apply {
                         id = android.R.id.title
                         hint = "Title"
@@ -318,7 +285,6 @@ fun EditorScreen(
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ))
 
-                    // Divider
                     val divider = View(ctx).apply {
                         setBackgroundColor(outlineColor)
                     }
@@ -330,7 +296,6 @@ fun EditorScreen(
                         bottomMargin = dpToPx(ctx, 12)
                     })
 
-                    // ---- Content EditText ----
                     val contentEdit = EditText(ctx).apply {
                         id = android.R.id.text1
                         hint = "Start typing your content here..."
@@ -340,36 +305,26 @@ fun EditorScreen(
                         typeface = Typeface.MONOSPACE
                         setLineSpacing(0f, 1.35f)
 
-                        // CRITICAL: Force multiline behavior
                         isSingleLine = false
                         maxLines = Int.MAX_VALUE
                         setHorizontallyScrolling(false)
 
-                        // CRITICAL: inputType must ONLY use MULTI_LINE + NO_SUGGESTIONS.
-                        // Do NOT use TYPE_TEXT_VARIATION_LONG_MESSAGE — on some OEM ROMs
-                        // (Samsung, Xiaomi) it triggers autocomplete that collapses whitespace.
-                        // Do NOT use TYPE_TEXT_FLAG_CAP_SENTENCES — it can interfere with
-                        // code/indentation on some keyboards.
                         inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                            android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                            android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
+                                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                                android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
 
-                        // Do not let IME replace Enter with a done/send action
                         imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION
 
                         gravity = Gravity.TOP or Gravity.START
                         setBackgroundResource(0)
                         setPadding(dpToPx(ctx, 4), dpToPx(ctx, 4), dpToPx(ctx, 4), dpToPx(ctx, 4))
 
-                        // System scrollbars for visual feedback
                         isVerticalScrollBarEnabled = true
                         scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
 
-                        // Set initial content - preserves all \n, \t, \r\n
                         setText(initialContent)
 
-                        // Track length for the counter
                         addTextChangedListener(object : TextWatcher {
                             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -379,11 +334,8 @@ fun EditorScreen(
                         })
                     }
 
-                    // Register content provider - reads text exactly as-is
                     contentProvider = { contentEdit.text?.toString() ?: "" }
 
-                    // Register content inserter - inserts text at cursor position
-                    // preserving all whitespace from the source
                     contentInserter = { textToInsert ->
                         val start = contentEdit.selectionStart.coerceAtLeast(0)
                         val end = contentEdit.selectionEnd.coerceAtLeast(0)
@@ -405,7 +357,6 @@ fun EditorScreen(
                         contentEdit.minHeight = maxOf(minH, dpToPx(ctx, 300))
                     })
 
-                    // Hint text at bottom
                     val hintView = TextView(ctx).apply {
                         text = "Edit mode uses native text input for smooth performance."
                         textSize = 12f
@@ -442,7 +393,6 @@ fun EditorScreen(
         }
     }
 
-    // Unsaved changes dialog
     if (showUnsavedDialog) {
         AlertDialog(
             onDismissRequest = { showUnsavedDialog = false },
@@ -466,7 +416,6 @@ fun EditorScreen(
     }
 }
 
-/** Convert dp to pixels */
 private fun dpToPx(context: Context, dp: Int): Int {
     return (dp * context.resources.displayMetrics.density).toInt()
 }

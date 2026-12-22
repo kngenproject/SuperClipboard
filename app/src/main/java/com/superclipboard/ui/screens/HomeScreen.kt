@@ -4,15 +4,14 @@ package com.superclipboard.ui.screens
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import android.widget.FrameLayout
-import androidx.compose.animation.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -33,6 +32,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.superclipboard.domain.model.MassiveText
 import com.superclipboard.service.FloatingViewManager
 import java.text.SimpleDateFormat
@@ -55,25 +57,50 @@ fun HomeScreen(
     onDeleteClick: (Long) -> Unit,
     onShareClick: (Long) -> Unit,
     onExportClick: (Long) -> Unit,
-    onToggleFloating: () -> Unit,
     onPasteFromClipboard: ((String) -> Unit)? = null,
     showDeleteDialog: Long?,
     onConfirmDelete: (Long) -> Unit,
     onDismissDelete: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isSearchActive by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    var pendingFloatingActivation by remember { mutableStateOf(false) }
     val isSelectionMode = selectedTextIds.isNotEmpty()
 
     var isFloatingEnabled by remember {
         mutableStateOf(FloatingViewManager.getInstance(context).isShowing())
     }
 
-    // Colors for native EditText
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val manager = FloatingViewManager.getInstance(context)
+                if (pendingFloatingActivation && Settings.canDrawOverlays(context)) {
+                    manager.showFloatingButton()
+                    pendingFloatingActivation = false
+                }
+                isFloatingEnabled = manager.isShowing()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode || isSearchActive) {
+        if (isSelectionMode) {
+            onClearSelection()
+        } else if (isSearchActive) {
+            isSearchActive = false
+            onSearchQueryChange("")
+        }
+    }
+
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
-    val surfaceColor = MaterialTheme.colorScheme.surface.toArgb()
 
     Scaffold(
         topBar = {
@@ -82,7 +109,6 @@ fun HomeScreen(
                     if (isSelectionMode) {
                         Text("${selectedTextIds.size} selected")
                     } else if (isSearchActive) {
-                        // NATIVE SEARCH BAR - no Compose TextField lag
                         AndroidView(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -104,11 +130,9 @@ fun HomeScreen(
                                         dpToPx(ctx, 8), dpToPx(ctx, 4)
                                     )
 
-                                    // Set initial value
                                     setText(searchQuery)
                                     setSelection(text?.length ?: 0)
 
-                                    // Debounce via Handler - no coroutines needed
                                     val handler = android.os.Handler(android.os.Looper.getMainLooper())
                                     var pendingSearch: Runnable? = null
 
@@ -124,7 +148,6 @@ fun HomeScreen(
                                         override fun afterTextChanged(s: Editable?) = Unit
                                     })
 
-                                    // Search action on keyboard
                                     setOnEditorActionListener { _, actionId, _ ->
                                         if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                                             pendingSearch?.let { handler.removeCallbacks(it) }
@@ -136,8 +159,6 @@ fun HomeScreen(
                                         } else false
                                     }
 
-                                    // Auto-focus and show keyboard
-                                    // Auto-focus with delay to ensure the view is fully attached before requesting keyboard
                                     postDelayed({
                                         if (isAttachedToWindow) {
                                             requestFocus()
@@ -146,7 +167,6 @@ fun HomeScreen(
                                         }
                                     }, 100L)
 
-                                    // Hide keyboard when focus is lost
                                     setOnFocusChangeListener { view, hasFocus ->
                                         if (!hasFocus) {
                                             val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -193,14 +213,12 @@ fun HomeScreen(
                         return@TopAppBar
                     }
 
-                    // Paste from clipboard button
                     if (onPasteFromClipboard != null) {
                         IconButton(onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             val clip = clipboard.primaryClip
                             if (clip != null && clip.itemCount > 0) {
                                 val item = clip.getItemAt(0)
-                                // Use shared helper — prioritizes item.text for perfect fidelity
                                 val clipText = com.superclipboard.util.FileImportHelper.extractTextFromClipItem(context, item)
                                 if (!clipText.isNullOrBlank()) {
                                     onPasteFromClipboard(clipText)
@@ -211,12 +229,10 @@ fun HomeScreen(
                         }
                     }
 
-                    // Search toggle
                     IconButton(onClick = {
                         isSearchActive = !isSearchActive
                         if (!isSearchActive) {
                             onSearchQueryChange("")
-                            // Hide keyboard when closing search
                             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                             imm.hideSoftInputFromWindow(
                                 (context as? android.app.Activity)?.currentFocus?.windowToken,
@@ -230,7 +246,6 @@ fun HomeScreen(
                         )
                     }
 
-                    // Floating button toggle
                     IconButton(onClick = {
                         if (Settings.canDrawOverlays(context)) {
                             val manager = FloatingViewManager.getInstance(context)
@@ -242,9 +257,10 @@ fun HomeScreen(
                                 isFloatingEnabled = true
                             }
                         } else {
+                            pendingFloatingActivation = true
                             val intent = Intent(
                                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                android.net.Uri.parse("package:${context.packageName}")
+                                Uri.parse("package:${context.packageName}")
                             )
                             context.startActivity(intent)
                         }
@@ -279,7 +295,6 @@ fun HomeScreen(
             if (isLoading) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             } else if (texts.isEmpty()) {
-                // Empty state
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -308,7 +323,6 @@ fun HomeScreen(
                     )
                 }
             } else {
-                // Note list
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -340,7 +354,6 @@ fun HomeScreen(
         }
     }
 
-    // Single delete confirmation
     if (showDeleteDialog != null) {
         AlertDialog(
             onDismissRequest = onDismissDelete,
@@ -359,7 +372,6 @@ fun HomeScreen(
         )
     }
 
-    // Bulk delete confirmation
     if (showBulkDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showBulkDeleteDialog = false },
@@ -382,9 +394,6 @@ fun HomeScreen(
     }
 }
 
-/**
- * Card displaying a single note with action buttons.
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteCard(
@@ -415,7 +424,6 @@ fun NoteCard(
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Selection checkbox
             if (isSelectionMode) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -425,7 +433,6 @@ fun NoteCard(
                 }
             }
 
-            // Title
             Text(
                 text = text.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -436,7 +443,6 @@ fun NoteCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Preview
             Text(
                 text = text.preview,
                 style = MaterialTheme.typography.bodySmall,
@@ -447,13 +453,11 @@ fun NoteCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Metadata and actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Size and date
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -473,7 +477,6 @@ fun NoteCard(
                     )
                 }
 
-                // Action buttons (hidden in selection mode)
                 if (!isSelectionMode) {
                     Row {
                         IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
@@ -496,9 +499,6 @@ fun NoteCard(
     }
 }
 
-/** Convert dp to pixels */
 private fun dpToPx(context: Context, dp: Int): Int {
     return (dp * context.resources.displayMetrics.density).toInt()
 }
-
-                

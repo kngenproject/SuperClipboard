@@ -14,8 +14,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -27,8 +29,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.superclipboard.ui.screens.EditorScreen
 import com.superclipboard.ui.screens.ExportDialog
@@ -40,8 +40,6 @@ import kotlinx.coroutines.launch
 
 /**
  * Main Activity serving as the single entry point for the app.
- * Hosts the Jetpack Compose UI with navigation between screens.
- * Handles intent filters for receiving shared text/files.
  */
 class MainActivity : ComponentActivity() {
 
@@ -74,9 +72,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Prevents Compose from resizing the layout when the keyboard appears.
-        // This eliminates the keyboard open/close lag caused by Compose
-        // recalculating the entire layout on every keyboard animation frame.
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, true)
 
         viewModel.checkOnboardingState()
@@ -104,9 +99,6 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
-    /**
-     * Handle incoming ACTION_SEND intents for text/files.
-     */
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
@@ -137,9 +129,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Root composable that manages navigation between screens.
-     */
     @Composable
     fun SuperClipboardApp() {
         val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
@@ -212,9 +201,8 @@ class MainActivity : ComponentActivity() {
                             onDeleteClick = { id -> viewModel.requestDelete(id) },
                             onShareClick = { id -> viewModel.shareText(id) },
                             onExportClick = { id -> viewModel.requestExport(id) },
-                            onToggleFloating = { },
                             onPasteFromClipboard = { text ->
-                                viewModel.saveText("Clipboard Paste", text)
+                                viewModel.importFromClipboard(text)
                             },
                             showDeleteDialog = showDeleteDialog,
                             onConfirmDelete = { id -> viewModel.confirmDelete(id) },
@@ -239,7 +227,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Export dialog
         if (showExportDialog && exportTextId != null) {
             ExportDialog(
                 onDismiss = { viewModel.dismissExportDialog() },
